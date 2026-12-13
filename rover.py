@@ -547,7 +547,17 @@ class Rover:
                 (y - obstacle_y)**2
             )
 
-            if distance <= inflated_radius + 0.5:
+            safety_boundary = inflated_radius + 0.5
+
+            if (
+                distance < safety_boundary
+                or math.isclose(
+                    distance,
+                    safety_boundary,
+                    rel_tol=1e-9,
+                    abs_tol=1e-9
+                )
+            ):
                 return False
 
         return True
@@ -744,7 +754,12 @@ class Rover:
 
                 progress = current_distance - candidate_distance
 
-                if progress >= 0.05:
+                if progress >= 0.05 or math.isclose(
+                    progress,
+                    0.05,
+                    rel_tol=0.0,
+                    abs_tol=1e-9
+                ):
                     candidate["recovery_progress"] = progress
                     improving_candidates.append(candidate)
 
@@ -885,7 +900,15 @@ class Rover:
 
         progress = previous_distance - current_distance
 
-        made_progress = progress >= minimum_progress
+        made_progress = (
+            progress >= minimum_progress
+            or math.isclose(
+                progress,
+                minimum_progress,
+                rel_tol=1e-9,
+                abs_tol=1e-9
+            )
+        )
 
         print("\n===== NAVIGATION PROGRESS CHECK =====")
         print(f"Previous distance: {previous_distance:.2f} m")
@@ -1015,6 +1038,62 @@ class Rover:
         tolerance=0.3,
         max_steps=20
     ):
+
+        if (
+            isinstance(max_steps, bool)
+            or not isinstance(max_steps, int)
+        ):
+            raise TypeError("max_steps must be an integer")
+
+        if max_steps < 0:
+            raise ValueError("max_steps cannot be negative")
+
+        if (
+            isinstance(goal_x, bool)
+            or not isinstance(goal_x, (int, float))
+            or isinstance(goal_y, bool)
+            or not isinstance(goal_y, (int, float))
+        ):
+            raise TypeError("Goal coordinates must be numeric")
+
+        if not (
+            math.isfinite(goal_x)
+            and math.isfinite(goal_y)
+        ):
+            raise ValueError("Goal coordinates must be finite")
+
+        if (
+            isinstance(tolerance, bool)
+            or not isinstance(tolerance, (int, float))
+        ):
+            raise TypeError("tolerance must be numeric")
+
+        if not math.isfinite(tolerance):
+            raise ValueError("tolerance must be finite")
+
+        if tolerance < 0:
+            raise ValueError("tolerance cannot be negative")
+
+        if (
+            isinstance(step_distance, bool)
+            or not isinstance(step_distance, (int, float))
+        ):
+            raise TypeError("step_distance must be numeric")
+
+        if not math.isfinite(step_distance):
+            raise ValueError("step_distance must be finite")
+
+        if step_distance <= 0:
+            raise ValueError("step_distance must be greater than zero")
+
+        if not (
+            math.isfinite(self.x)
+            and math.isfinite(self.y)
+        ):
+            raise ValueError("Rover position must be finite")
+
+        if not math.isfinite(self.theta):
+            raise ValueError("Rover heading must be finite")
 
         print("\n===== AUTONOMOUS NAVIGATION STARTED =====")
 
@@ -1148,6 +1227,7 @@ class Rover:
                 self.total_missions += 1
                 self.failed_missions += 1
                 self.mission_status = "FAILED"
+                self.record_mission()
                 return False
 
             self.normal_movements += 1
@@ -1210,9 +1290,11 @@ class Rover:
         }
 
         self.mission_history.append(mission_record)
-        self.export_mission_history()
 
-        print("\nMission record saved.")
+        if self.export_mission_history():
+            print("\nMission record saved successfully.")
+        else:
+            print("\nWARNING: Mission record saved in memory only.")
 
     def validate_mission_record(self, mission):
         if not isinstance(mission, dict):
@@ -1274,6 +1356,16 @@ class Rover:
                 print("INVALID RECORD:", field, "must be a non-negative finite number.")
                 return False
 
+
+        if (
+            mission["successful_movements"]
+            != (
+                mission["normal_movements"]
+                + mission["recovery_movements"]
+            )
+        ):
+            print("INVALID RECORD: Successful movement count is inconsistent.")
+            return False
         return True
 
     def load_mission_history(self, filename="data/rover_mission_history.json"):
@@ -1335,6 +1427,8 @@ class Rover:
 
             print("\nNo previous mission history found. Starting fresh.")
 
+
+
     def export_mission_history(self, filename="data/rover_mission_history.json"):
 
         valid_history = []
@@ -1342,24 +1436,41 @@ class Rover:
         for mission in self.mission_history:
 
             if self.validate_mission_record(mission):
-
                 valid_history.append(mission)
 
             else:
-
                 print("INVALID RECORD: Excluded from export.")
 
-        with open(filename, "w") as file:
+        temporary_filename = f"{filename}.tmp"
 
-            json.dump(
-                valid_history,
-                file,
-                indent=4
-            )
+        try:
+            with open(temporary_filename, "w") as file:
+                json.dump(
+                    valid_history,
+                    file,
+                    indent=4
+                )
+
+            os.replace(temporary_filename, filename)
+
+        except OSError as error:
+            print("\nMISSION HISTORY EXPORT ERROR:")
+            print(error)
+            print("Mission history remains available in memory.")
+
+            try:
+                if os.path.exists(temporary_filename):
+                    os.remove(temporary_filename)
+            except OSError:
+                print("WARNING: Temporary file cleanup failed.")
+
+            return False
 
         print("\nMission history exported successfully.")
         print("Valid records exported:", len(valid_history))
         print("File:", filename)
+
+        return True
 
 
     def print_mission_history(self):
@@ -1398,7 +1509,10 @@ class Rover:
 
     def calculate_mission_history_statistics(self):
 
-        total_recorded = len(self.mission_history)
+        total_recorded = sum(
+            1 for mission in self.mission_history
+            if self.validate_mission_record(mission)
+        )
 
         successful = 0
         failed = 0
@@ -1411,6 +1525,10 @@ class Rover:
 
         for mission in self.mission_history:
 
+            if not self.validate_mission_record(mission):
+                print("Skipping invalid mission record in statistics.")
+                continue
+
             if mission["status"] == "SUCCESS":
                 successful += 1
 
@@ -1421,8 +1539,9 @@ class Rover:
             total_clearance += mission["minimum_clearance"]
             total_recoveries += mission["recovery_movements"]
 
-            total_successful_movements += mission["successful_movements"]            
+            total_successful_movements += mission["successful_movements"]
             total_failed_movements += mission["failed_movements"]
+
             total_movement_attempts += (
                 mission["successful_movements"]
                 + mission["failed_movements"]
